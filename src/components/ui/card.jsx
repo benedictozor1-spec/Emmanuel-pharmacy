@@ -5,8 +5,8 @@ const Card = React.forwardRef(({ className, gradient = false, ...props }, ref) =
   <div
     ref={ref}
     className={cn(
-      'rounded-xl border bg-card text-card-foreground shadow-xs transition-colors',
-      gradient && 'bg-gradient-to-t from-[#1F45B8]/[0.04] to-card',
+      'rounded-2xl border border-border bg-card text-card-foreground surface-card transition-colors',
+      gradient && 'bg-card',
       className
     )}
     {...props}
@@ -26,7 +26,7 @@ CardHeader.displayName = 'CardHeader'
 const CardTitle = React.forwardRef(({ className, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn('text-base font-semibold leading-none tracking-tight text-foreground', className)}
+    className={cn('text-base font-semibold leading-snug tracking-[-0.015em] text-foreground', className)}
     {...props}
   />
 ))
@@ -35,7 +35,7 @@ CardTitle.displayName = 'CardTitle'
 const CardDescription = React.forwardRef(({ className, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn('text-xs text-muted-foreground', className)}
+    className={cn('text-[13px] leading-relaxed text-muted-foreground', className)}
     {...props}
   />
 ))

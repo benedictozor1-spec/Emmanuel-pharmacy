@@ -392,7 +392,7 @@ export default function SellingDesk({
             </span>
           </div>
 
-          <div className="overflow-y-auto max-h-[calc(100dvh-320px)] lg:max-h-[calc(100dvh-220px)] custom-scroll rounded-xl border border-border bg-card divide-y divide-border shadow-2xs">
+          <div className="overflow-y-auto max-h-[calc(100dvh-320px)] lg:max-h-[calc(100dvh-220px)] custom-scroll rounded-2xl border border-border bg-card divide-y divide-border/70 surface-card">
             {products.length === 0 ? (
               <div className="py-16 text-center p-6 flex flex-col items-center justify-center">
                 <Loader2 className="h-8 w-8 text-brand-700 animate-spin mb-3" />
@@ -430,29 +430,34 @@ export default function SellingDesk({
                   return (
                     <div
                       key={product.id}
-                      className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-3 px-4 h-16 hover:bg-muted/50 transition-colors border-b last:border-b-0 min-w-0"
+                      className={cn(
+                        'grid grid-cols-[1fr_auto_auto_auto] items-center gap-3 px-4 min-h-[68px] py-2.5 hover:bg-muted/45 transition-colors min-w-0',
+                        cartItem && 'bg-[#EDF2FE]/55 dark:bg-[#1F45B8]/10'
+                      )}
                     >
-                      <div className="min-w-0 pr-2">
-                        <p className="text-sm font-medium text-foreground truncate" title={product.name}>{product.name}</p>
-                        <p className="text-[13px] text-muted-foreground truncate">
-                          {product.brand || 'Generic'} {product.category && product.category !== 'General' ? `· ${product.category}` : ''} {expLabel ? `· ${expLabel}` : ''}
+                      <div className="min-w-0 pr-1">
+                        <p className="text-[14px] font-medium text-foreground truncate leading-snug" title={product.name}>{product.name}</p>
+                        <p className="text-[12px] text-muted-foreground truncate mt-0.5">
+                          {product.brand || 'Generic'}
+                          {product.category && product.category !== 'General' ? ` · ${product.category}` : ''}
+                          {expLabel ? ` · ${expLabel}` : ''}
+                          <span className={cn(
+                            'sm:hidden font-medium',
+                            isExpired || stock === 0 ? ' text-red-600 dark:text-red-400' : isLow ? ' text-amber-700 dark:text-amber-400' : ''
+                          )}>
+                            {' · '}{isExpired ? 'Expired' : stock === 0 ? 'Out' : `${stock} left`}
+                          </span>
                         </p>
                       </div>
 
-                      <div className="text-right shrink-0 px-2">
-                        <Money amount={price} className="text-sm font-medium text-foreground" />
+                      <div className="text-right shrink-0 px-1.5">
+                        <Money amount={price} className="text-[14px] font-semibold text-foreground whitespace-nowrap" />
                       </div>
 
                       <div className="shrink-0 px-1 hidden sm:block">
                         <Badge
-                          variant={isExpired ? 'destructive' : stock === 0 ? 'destructive' : isLow ? 'warning' : 'outline'}
-                          className={cn(
-                            'text-xs font-normal border',
-                            isExpired && 'border-red-500/30 text-red-600 dark:text-red-400 bg-red-500/10',
-                            !isExpired && stock > 0 && !isLow && 'border-emerald-500/30 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10',
-                            !isExpired && isLow && 'border-amber-500/30 text-amber-600 dark:text-amber-400 bg-amber-500/10',
-                            !isExpired && stock === 0 && 'border-red-500/30 text-red-600 dark:text-red-400 bg-red-500/10'
-                          )}
+                          variant={isExpired ? 'destructive' : stock === 0 ? 'destructive' : isLow ? 'warning' : 'success'}
+                          className="text-[11px] font-medium tabular-nums"
                         >
                           {isExpired ? 'Expired' : stock === 0 ? 'Out of stock' : `${stock} in stock`}
                         </Badge>
@@ -476,12 +481,14 @@ export default function SellingDesk({
                           }
                           id={`selling-desk-add-${product.id}`}
                           className={cn(
-                            'bg-brand-700 hover:bg-brand-800 text-white font-medium shadow-2xs',
-                            isUnsellable && 'opacity-50 cursor-not-allowed bg-muted text-muted-foreground hover:bg-muted'
+                            'h-9 px-3 rounded-xl font-medium',
+                            isUnsellable && 'opacity-50 cursor-not-allowed bg-muted text-muted-foreground hover:bg-muted shadow-none'
                           )}
                         >
-                          <Plus className="h-3.5 w-3.5 mr-1" />
-                          {isExpired ? 'Expired' : stock === 0 ? 'Out of stock' : isAtStockLimit ? 'Max' : 'Add'}
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>
+                            {isExpired ? 'Expired' : stock === 0 ? 'Out' : isAtStockLimit ? `Max (${cartItem.quantity})` : cartItem ? `Add (${cartItem.quantity})` : 'Add'}
+                          </span>
                         </Button>
                       </div>
                     </div>
@@ -501,7 +508,7 @@ export default function SellingDesk({
         </div>
 
         {/* RIGHT PANE: DESKTOP PERSISTENT CART (380px) */}
-        <div className="hidden lg:flex w-[380px] shrink-0 flex-col rounded-xl border border-border bg-card shadow-2xs min-h-[500px]">
+        <div className="hidden lg:flex w-[380px] shrink-0 flex-col rounded-2xl border border-border bg-card surface-card min-h-[500px]">
           <div className="p-4 border-b flex items-center justify-between">
             <div>
               <h2 className="text-base font-semibold text-foreground">Cart</h2>

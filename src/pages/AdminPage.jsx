@@ -1483,19 +1483,19 @@ export default function AdminPage() {
     }
   }
 
-  /* ── Standardized KPI Card Component ── */
+  /* ── Standardized KPI Card Component (Taste Skill: plain surface, typographic hierarchy, 1 focal metric) ── */
   const renderKPICard = (label, figure, delta, insight, context, isCurrency = true) => (
-    <Card key={label} className="rounded-xl border border-border bg-gradient-to-t from-brand-700/[0.04] to-card p-6 shadow-2xs transition-all hover:shadow-xs">
+    <Card key={label} className="rounded-2xl border border-border bg-card p-5 sm:p-6 surface-card transition-colors hover:border-foreground/15">
       <div className="flex items-start justify-between gap-2">
-        <p className="text-sm font-medium text-muted-foreground leading-none">{label}</p>
+        <p className="text-[13px] font-medium text-muted-foreground leading-snug">{label}</p>
         {delta != null && (
           <Badge
             variant="outline"
             className={cn(
-              'text-[11px] font-medium gap-0.5 px-2 py-0.5 border',
+              'text-[11px] font-medium gap-0.5 px-2 py-0.5 border tabular-nums',
               delta >= 0
-                ? 'border-emerald-500/30 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
-                : 'border-red-500/30 text-red-600 dark:text-red-400 bg-red-500/10'
+                ? 'border-emerald-500/25 text-emerald-700 dark:text-emerald-400 bg-emerald-500/10'
+                : 'border-red-500/25 text-red-700 dark:text-red-400 bg-red-500/10'
             )}
           >
             {delta >= 0 ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownRight className="h-3 w-3" />}
@@ -1504,20 +1504,20 @@ export default function AdminPage() {
         )}
       </div>
 
-      <div className="mt-3">
+      <div className="mt-2.5">
         {isCurrency ? (
-          <Money amount={figure} className="text-2xl md:text-3xl font-semibold tracking-tight text-foreground" />
+          <Money amount={figure} className="text-[26px] md:text-[30px] font-semibold tracking-[-0.025em] leading-none text-foreground" />
         ) : (
-          <span className="text-2xl md:text-3xl font-semibold tracking-tight text-foreground tabular-nums">
+          <span className="text-[26px] md:text-[30px] font-semibold tracking-[-0.025em] leading-none text-foreground tabular-nums">
             {figure}
           </span>
         )}
       </div>
 
       {(insight || context) && (
-        <div className="mt-4 pt-3 border-t border-border/60 flex flex-col gap-0.5">
-          {insight && <p className="text-sm font-medium text-foreground">{insight}</p>}
-          {context && <p className="text-[13px] text-muted-foreground">{context}</p>}
+        <div className="mt-4 pt-3 border-t border-border/70 flex flex-col gap-0.5">
+          {insight && <p className="text-[13px] font-medium text-foreground leading-snug">{insight}</p>}
+          {context && <p className="text-[12px] text-muted-foreground leading-snug">{context}</p>}
         </div>
       )}
     </Card>

@@ -1376,22 +1376,22 @@ export default function CashierPage() {
         </div>
 
         {/* Right Controls */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
           <SyncBadge />
 
           <Button
             variant="ghost"
             size="sm"
             onClick={() => setShowSignOutAlert(true)}
-            className="text-xs text-muted-foreground hover:text-destructive gap-1 px-2.5 h-8 font-medium border border-border sm:border-none"
+            className="hidden sm:inline-flex text-xs text-muted-foreground hover:text-destructive gap-1.5 px-2.5 h-8 font-medium"
           >
-            <LogOut className="h-4 w-4 text-destructive" />
-            <span className="text-xs">Sign out</span>
+            <LogOut className="h-3.5 w-3.5 text-destructive" />
+            <span>Sign out</span>
           </Button>
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full border border-border bg-card">
+              <Button variant="ghost" size="icon" aria-label="Account menu" className="h-9 w-9 rounded-full border border-border bg-card">
                 <User className="h-4 w-4 text-muted-foreground" />
               </Button>
             </DropdownMenuTrigger>
@@ -1441,48 +1441,34 @@ export default function CashierPage() {
       {/* ═══════════════════════════════════════════════════════════════
          2. NAVIGATION & MAIN CONTENT AREA
          ═══════════════════════════════════════════════════════════════ */}
-      <main className="flex-1 w-full min-w-0 overflow-x-hidden p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
+      <main className="flex-1 w-full min-w-0 overflow-x-hidden p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-5 sm:space-y-6">
 
         {/* Header & Module Tabs */}
-        <div className="flex flex-col gap-4">
-          <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-col gap-3.5 sm:gap-4">
+          <div className="flex items-end justify-between gap-2">
             <div>
-              <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-foreground">
+              <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-foreground leading-tight">
                 {MODULES.find(m => m.id === activeModule)?.label}
               </h1>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Accountable cashier workflow · Till 1
+              <p className="text-[13px] text-muted-foreground mt-0.5">
+                {cashierName} · Till 1 · {dateStr}
               </p>
             </div>
-
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowSignOutAlert(true)}
-              className="text-xs text-destructive border-destructive/30 bg-destructive/5 hover:bg-destructive/15 gap-1.5 h-9 font-semibold shrink-0"
-            >
-              <LogOut className="h-4 w-4" />
-              <span>Sign out</span>
-            </Button>
           </div>
 
           <Tabs value={activeModule} onValueChange={setActiveModule} className="w-full">
-            <TabsList className="bg-muted p-1 rounded-lg w-full overflow-x-auto custom-scroll flex">
+            <TabsList className="grid grid-cols-2 sm:grid-cols-4 gap-1 h-auto bg-muted/80 p-1 rounded-xl w-full border border-border/60">
               {MODULES.map(m => {
                 const Icon = m.icon
-                const isCloseDay = m.id === 'close_day'
                 return (
                   <TabsTrigger
                     id={`cashier-tab-${m.id}`}
                     key={m.id}
                     value={m.id}
-                    className={cn(
-                      "text-xs font-medium px-3 py-1.5 gap-1.5 flex-1 shrink-0 data-[state=active]:bg-background data-[state=active]:shadow-xs data-[state=active]:text-foreground",
-                      isCloseDay && "border-l border-border/60 ml-1"
-                    )}
+                    className="min-h-[40px] text-[13px] font-medium px-3 py-2 gap-2 rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-xs data-[state=active]:text-foreground"
                   >
                     <Icon className="h-4 w-4 shrink-0" />
-                    <span>{m.label}</span>
+                    <span className="truncate">{m.label}</span>
                   </TabsTrigger>
                 )
               })}
@@ -1497,26 +1483,26 @@ export default function CashierPage() {
           <div className="grid grid-cols-1 lg:grid-cols-[minmax(320px,380px)_1fr] gap-6 min-w-0">
 
             {/* Left Column: Orders Queue */}
-            <Card className="border border-border bg-card shadow-2xs rounded-xl flex flex-col h-[calc(100vh-220px)] min-h-[500px] overflow-hidden min-w-0">
+            <Card className="border border-border bg-card surface-card rounded-2xl flex flex-col h-[calc(100dvh-260px)] sm:h-[calc(100vh-220px)] min-h-[460px] overflow-hidden min-w-0">
               {/* Sub-tabs: Waiting vs Credit vs Paid Today */}
-              <div className="p-2 border-b border-border bg-muted/30">
+              <div className="p-2.5 border-b border-border/70 bg-muted/25">
                 <Tabs value={queueTab} onValueChange={setQueueTab} className="w-full">
-                  <TabsList className="grid grid-cols-3 bg-muted/60 p-1 rounded-lg">
-                    <TabsTrigger value="waiting" className="text-[11px] font-medium gap-1 px-1">
+                  <TabsList className="grid grid-cols-3 gap-1 h-auto bg-muted/70 p-1 rounded-xl">
+                    <TabsTrigger value="waiting" className="min-h-[36px] text-xs font-medium gap-1.5 px-2 rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-2xs">
                       <span>Waiting</span>
-                      <Badge variant={queueTab === 'waiting' ? 'brand' : 'secondary'} className="text-[10px] px-1.5 py-0">
+                      <Badge variant={queueTab === 'waiting' ? 'brand' : 'secondary'} className="text-[10px] px-1.5 py-0 tabular-nums">
                         {waitingOrders.length}
                       </Badge>
                     </TabsTrigger>
-                    <TabsTrigger value="credit" className="text-[11px] font-medium gap-1 px-1">
+                    <TabsTrigger value="credit" className="min-h-[36px] text-xs font-medium gap-1.5 px-2 rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-2xs">
                       <span>Credit</span>
-                      <Badge variant={queueTab === 'credit' ? 'brand' : 'secondary'} className="text-[10px] px-1.5 py-0">
+                      <Badge variant={queueTab === 'credit' ? 'brand' : 'secondary'} className="text-[10px] px-1.5 py-0 tabular-nums">
                         {creditOrders.length}
                       </Badge>
                     </TabsTrigger>
-                    <TabsTrigger value="paid" className="text-[11px] font-medium gap-1 px-1">
+                    <TabsTrigger value="paid" className="min-h-[36px] text-xs font-medium gap-1.5 px-2 rounded-lg data-[state=active]:bg-card data-[state=active]:shadow-2xs">
                       <span>Receipts</span>
-                      <Badge variant={queueTab === 'paid' ? 'brand' : 'secondary'} className="text-[10px] px-1.5 py-0">
+                      <Badge variant={queueTab === 'paid' ? 'brand' : 'secondary'} className="text-[10px] px-1.5 py-0 tabular-nums">
                         {paidTodayOrders.length}
                       </Badge>
                     </TabsTrigger>

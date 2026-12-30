@@ -54,61 +54,65 @@
     --brand-900: #1C3375;
     --brand-950: #131F47;
 
-    /* Light Theme Tokens */
-    --background: #ffffff;
-    --foreground: #0a0a0a;
-    --card: #ffffff;
-    --card-foreground: #0a0a0a;
-    --popover: #ffffff;
-    --popover-foreground: #0a0a0a;
-    --muted: #f6f7f9;
-    --muted-foreground: #6b7280;
-    --border: #e5e7eb;
-    --input: #e5e7eb;
+    /* Light Theme Tokens — Quiet clinical-slate canvas so white cards breathe */
+    --background: #F5F7FA;
+    --foreground: #0F172A;
+    --card: #FFFFFF;
+    --card-foreground: #0F172A;
+    --popover: #FFFFFF;
+    --popover-foreground: #0F172A;
+    --muted: #EEF1F6;
+    --muted-foreground: #5B6475;
+    --border: rgba(15, 23, 42, 0.09);
+    --input: rgba(15, 23, 42, 0.14);
     --primary: #1F45B8;
-    --primary-foreground: #ffffff;
-    --secondary: #f4f5f7;
-    --secondary-foreground: #171717;
-    --accent: #F0F4FE;
+    --primary-foreground: #FFFFFF;
+    --secondary: #EEF1F6;
+    --secondary-foreground: #1E293B;
+    --accent: #EDF2FE;
     --accent-foreground: #1D3A94;
     --destructive: #DC2626;
-    --destructive-foreground: #ffffff;
-    --ring: rgba(31, 69, 184, 0.4);
-    --radius: 0.625rem;
+    --destructive-foreground: #FFFFFF;
+    --ring: rgba(31, 69, 184, 0.35);
+    --radius: 0.75rem;
+    --shadow-surface: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.03);
+    --shadow-elevated: 0 2px 6px rgba(15, 23, 42, 0.06), 0 12px 28px rgba(15, 23, 42, 0.08);
 
     /* Charts */
     --chart-1: #1F45B8;
-    --chart-2: #9CB6F3;
-    --chart-3: #A1A1AA;
-    --chart-4: #10B981;
-    --chart-5: #F59E0B;
+    --chart-2: #6D91EA;
+    --chart-3: #94A3B8;
+    --chart-4: #059669;
+    --chart-5: #D97706;
   }
 
   .dark {
-    /* Dark Theme Tokens */
-    --background: #0B0D12;
-    --foreground: #f9fafb;
-    --card: #14171F;
-    --card-foreground: #f9fafb;
-    --popover: #14171F;
-    --popover-foreground: #f9fafb;
-    --muted: #1E222D;
-    --muted-foreground: #9AA3B2;
-    --border: #232733;
-    --input: #232733;
-    --primary: #4570E4;
-    --primary-foreground: #06080D;
-    --secondary: #1B1F2A;
-    --secondary-foreground: #f9fafb;
-    --accent: rgba(69, 112, 228, 0.14);
-    --accent-foreground: #9CB6F3;
+    /* Dark Theme Tokens — Quiet deep-ink ground, clearly separated cards & crisp contrast */
+    --background: #090C12;
+    --foreground: #F8FAFC;
+    --card: #111621;
+    --card-foreground: #F8FAFC;
+    --popover: #151B28;
+    --popover-foreground: #F8FAFC;
+    --muted: #19202F;
+    --muted-foreground: #94A3B8;
+    --border: rgba(248, 250, 252, 0.09);
+    --input: rgba(248, 250, 252, 0.14);
+    --primary: #3B66E8;
+    --primary-foreground: #FFFFFF;
+    --secondary: #19202F;
+    --secondary-foreground: #F1F5F9;
+    --accent: rgba(69, 112, 228, 0.16);
+    --accent-foreground: #A8C1F8;
     --destructive: #EF4444;
-    --destructive-foreground: #ffffff;
-    --ring: rgba(69, 112, 228, 0.4);
+    --destructive-foreground: #FFFFFF;
+    --ring: rgba(96, 134, 240, 0.45);
+    --shadow-surface: 0 1px 2px rgba(0, 0, 0, 0.28), 0 4px 12px rgba(0, 0, 0, 0.18);
+    --shadow-elevated: 0 4px 12px rgba(0, 0, 0, 0.36), 0 16px 36px rgba(0, 0, 0, 0.32);
 
-    --chart-1: #4570E4;
+    --chart-1: #4B77F0;
     --chart-2: #9CB6F3;
-    --chart-3: #71717A;
+    --chart-3: #64748B;
     --chart-4: #34D399;
     --chart-5: #FBBF24;
   }
@@ -118,6 +122,12 @@
   border-color: var(--border);
 }
 
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
 body {
   background-color: var(--background);
   color: var(--foreground);
@@ -125,12 +135,40 @@ body {
   font-feature-settings: "cv02", "cv03", "cv04", "cv11", "tnum" 1;
   min-height: 100dvh;
   overflow-x: hidden;
+  line-height: 1.5;
+}
+
+::selection {
+  background-color: rgba(31, 69, 184, 0.16);
+  color: inherit;
+}
+
+.dark ::selection {
+  background-color: rgba(75, 119, 240, 0.28);
 }
 
 /* Numerals & Tabular numbers */
 .tabular-nums {
-  font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum" 1;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+}
+
+/* Elevated card surface utility */
+.surface-card {
+  box-shadow: var(--shadow-surface);
+}
+.surface-elevated {
+  box-shadow: var(--shadow-elevated);
+}
+
+/* Respect reduced motion cleanly (Taste Skill) */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Custom scrollbars */

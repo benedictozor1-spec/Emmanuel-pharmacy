@@ -112,12 +112,19 @@ CREATE POLICY "Authenticated users can read shop_settings"
   TO authenticated
   USING (public.get_my_role() IN ('admin', 'cashier', 'attendant'));
 
-DROP POLICY IF EXISTS "Enable read access for all users" ON public.products;
-DROP POLICY IF EXISTS "Enable insert for all users" ON public.products;
-DROP POLICY IF EXISTS "Enable update for all users" ON public.products;
-DROP POLICY IF EXISTS "Authenticated users can insert products" ON public.products;
-DROP POLICY IF EXISTS "Only Admin can insert products" ON public.products;
-DROP POLICY IF EXISTS "Authenticated users can read products" ON public.products;
+-- Dynamically drop ALL pre-existing policies on public.products so no legacy permissive policy survives
+DO $$
+DECLARE
+  pol RECORD;
+BEGIN
+  FOR pol IN
+    SELECT policyname FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'products'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.products', pol.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Authenticated users can read products"
   ON public.products FOR SELECT
   TO authenticated
@@ -127,6 +134,17 @@ CREATE POLICY "Only Admin can insert products"
   ON public.products FOR INSERT
   TO authenticated
   WITH CHECK (public.get_my_role() = 'admin');
+
+CREATE POLICY "Only Admin can update products"
+  ON public.products FOR UPDATE
+  TO authenticated
+  USING (public.get_my_role() = 'admin')
+  WITH CHECK (public.get_my_role() = 'admin');
+
+CREATE POLICY "Only Admin can delete products"
+  ON public.products FOR DELETE
+  TO authenticated
+  USING (public.get_my_role() = 'admin');
 
 -- Allow Cashier/Admin to delete expenses on OPEN days only
 DROP POLICY IF EXISTS "Cashier and Admin can delete expenses" ON public.expenses;
