@@ -10,6 +10,9 @@ import { getProductsFromCache, saveProductsToCache } from '../utils/offlineQueue
 
 import AppShell from '../components/AppShell'
 import CommandPalette from '../components/CommandPalette'
+import { SalesHistoryPanel, ProductBatchesAdjustModal, ActivityLogPanel, MvpCheckmatePanel } from '../components/admin/AdminMvpPanels'
+import { findNearDuplicateProducts, isDateExpired, roundMoney, sanitizeUnit } from '../lib/mvpEngine'
+import { toast } from 'sonner'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../components/ui/card'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
@@ -26,7 +29,7 @@ import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '.
 import { Progress } from '../components/ui/progress'
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '../components/ui/collapsible'
 import { cn } from '../lib/utils'
-import { Plus, Search, Bell, TrendingUp, TrendingDown, DollarSign, ShoppingCart, Users, AlertTriangle, Package, Calendar, ChevronDown, ChevronRight, ChevronLeft, ArrowUpRight, ArrowDownRight, MoreHorizontal, Edit, Trash2, Eye, Download, X, Loader2, CheckCircle2, AlertCircle, Info } from 'lucide-react'
+import { Plus, Search, Bell, TrendingUp, TrendingDown, DollarSign, ShoppingCart, Users, AlertTriangle, Package, Calendar, ChevronDown, ChevronRight, ChevronLeft, ArrowUpRight, ArrowDownRight, MoreHorizontal, Edit, Trash2, Eye, Download, X, Loader2, CheckCircle2, AlertCircle, Info, Layers } from 'lucide-react'
 
 /* ═══════════════════════════════════════════════════════════════
    EXACT COLORS FROM SPEC
@@ -143,13 +146,14 @@ function monthLabel(d) { return MONTHS[d.getMonth()] }
 /* ═══════════════════════════════════════════════════════════════
    CHART DATA SLICING
    ═══════════════════════════════════════════════════════════════ */
-function sliceData(daily, period, customFrom, customTo, orders) {
+function sliceData(daily, period, customFrom, customTo, orders, expenses = []) {
   const n = daily.length
-  if (n === 0) return { points: [], prev: [], caption: '', labels: [], hasPrev: false }
+  if (n === 0) return { points: [], prev: [], caption: '', labels: [], hasPrev: false, isCumulative: false }
   
-  let points = [], prev = [], caption = '', labels = [], hasPrev = true
+  let points = [], prev = [], caption = '', labels = [], hasPrev = true, isCumulative = false
 
   if (period === 'Today') {
+    isCumulative = true
     const todayStr = getServerTodayStr()
     const now = getServerNow()
     const yesterdayDate = new Date(now)
@@ -158,43 +162,59 @@ function sliceData(daily, period, customFrom, customTo, orders) {
 
     const todayOrders = (orders || []).filter(o => o && o.status === 'paid' && formatServerDateISO(o.paid_at || o.created_at) === todayStr)
     const yesterdayOrders = (orders || []).filter(o => o && o.status === 'paid' && formatServerDateISO(o.paid_at || o.created_at) === yesterdayStr)
+    const todayExps = (expenses || []).filter(e => e && e.created_at && formatServerDateISO(e.created_at) === todayStr)
+    const yesterdayExps = (expenses || []).filter(e => e && e.created_at && formatServerDateISO(e.created_at) === yesterdayStr)
 
     points = Array.from({ length: 14 }, (_, idx) => {
-      const targetHour = idx + 8 // 8 AM to 9 PM
+      const targetHour = idx + 8 // 8 AM to 9 PM (last bucket includes 10 PM – 11:59 PM)
+      const cutoffHour = idx === 13 ? 23 : targetHour
       let rev = 0, prof = 0, sls = 0, cred = 0, exp = 0
       todayOrders.forEach(o => {
         const h = Number(formatServerTime(o.paid_at || o.created_at, { hour: 'numeric', hour12: false }))
-        if (h <= targetHour) {
+        if (h <= cutoffHour) {
           const amt = Number(o.total_amount) || 0
           rev += amt
           sls += 1
           if (o.is_credit) cred += amt
           if (o.order_items && o.order_items.length > 0) {
-            o.order_items.forEach(it => { prof += ((Number(it.unit_price) || 0) - (Number(it.cost_price) || Math.round(Number(it.unit_price) * 0.7))) * (it.quantity || 1) })
+            o.order_items.forEach(it => {
+              const sell = Number(it.unit_price) || 0
+              const cost = Number(it.cost_price) > 0 ? Number(it.cost_price) : Math.round(sell * 0.7)
+              prof += (sell - cost) * (it.quantity || 1)
+            })
           } else {
             prof += Math.round(amt * 0.3)
           }
         }
       })
+      todayExps.forEach(e => {
+        const h = Number(formatServerTime(e.created_at, { hour: 'numeric', hour12: false }))
+        if (h <= cutoffHour) exp += Number(e.amount) || 0
+      })
       const h = targetHour
-      const label = h <= 12 ? (h === 12 ? '12 PM' : h + ' AM') : (h - 12) + ' PM'
-      return { label, revenue: rev, profit: prof, sales: sls, credit: cred, expenses: exp }
+      const label = idx === 13 ? 'Late' : h <= 12 ? (h === 12 ? '12 PM' : h + ' AM') : (h - 12) + ' PM'
+      return { label, revenue: roundMoney(rev), profit: roundMoney(prof), sales: sls, credit: roundMoney(cred), expenses: roundMoney(exp) }
     })
 
-    let yestRev = 0, yestProf = 0, yestSls = 0, yestCred = 0, yestExp = 0
+    let yestRev = 0, yestProf = 0, yestSls = 0, yestCred = 0
+    const yestExp = yesterdayExps.reduce((s, e) => s + (Number(e.amount) || 0), 0)
     yesterdayOrders.forEach(o => {
       const amt = Number(o.total_amount) || 0
       yestRev += amt
       yestSls += 1
       if (o.is_credit) yestCred += amt
       if (o.order_items && o.order_items.length > 0) {
-        o.order_items.forEach(it => { yestProf += ((Number(it.unit_price) || 0) - (Number(it.cost_price) || Math.round(Number(it.unit_price) * 0.7))) * (it.quantity || 1) })
+        o.order_items.forEach(it => {
+          const sell = Number(it.unit_price) || 0
+          const cost = Number(it.cost_price) > 0 ? Number(it.cost_price) : Math.round(sell * 0.7)
+          yestProf += (sell - cost) * (it.quantity || 1)
+        })
       } else {
         yestProf += Math.round(amt * 0.3)
       }
     })
 
-    prev = [{ revenue: yestRev, profit: yestProf, sales: yestSls, credit: yestCred, expenses: yestExp }]
+    prev = [{ revenue: roundMoney(yestRev), profit: roundMoney(yestProf), sales: yestSls, credit: roundMoney(yestCred), expenses: roundMoney(yestExp) }]
     caption = 'today vs yesterday'
     labels = points.map(p => p.label)
   } else if (period === 'This Week') {
@@ -249,7 +269,7 @@ function sliceData(daily, period, customFrom, customTo, orders) {
     labels = points.map(p => p.date ? `${p.date.getDate()} ${monthLabel(p.date)}` : '')
   }
 
-  return { points, prev, caption, labels, hasPrev }
+  return { points, prev, caption, labels, hasPrev, isCumulative }
 }
 
 function sumMetric(arr, metric) {
@@ -427,8 +447,24 @@ export default function AdminPage() {
   const [customFrom, setCustomFrom] = useState('')
   const [customTo, setCustomTo] = useState('')
 
+  const mapAdminProduct = useCallback(p => ({
+    id: p.id,
+    name: p.name,
+    brand: p.brand || '',
+    category: p.category || 'General',
+    unit: sanitizeUnit(p.unit || p.unitChain),
+    price: Number(p.selling_price ?? p.price) || 0,
+    cost: Number(p.cost_price ?? p.cost) || 0,
+    wholesale: p.wholesale_price != null ? String(p.wholesale_price) : (p.wholesale || ''),
+    stock: Number(p.stock_quantity ?? p.stock) || 0,
+    lowLevel: Number(p.low_stock_threshold ?? p.lowLevel) || 10,
+    expiry: p.expiry_date || p.expiry || '',
+    barcode: p.barcode || '',
+    unitChain: sanitizeUnit(p.unit || p.unitChain)
+  }), [])
+
   /* ── Products State & Real Supabase Load ── */
-  const [products, setProducts] = useState(() => getProductsFromCache())
+  const [products, setProducts] = useState(() => (getProductsFromCache() || []).map(mapAdminProduct))
   const [prodFilter, setProdFilter] = useState('all')
   const [prodSearch, setProdSearch] = useState('')
   const [prodLimit, setProdLimit] = useState(50)
@@ -465,25 +501,15 @@ export default function AdminPage() {
   const [staffProfiles, setStaffProfiles] = useState([])
   const [monthFilter, setMonthFilter] = useState('All months')
   const [expandedDay, setExpandedDay] = useState(null)
+  const [todayDayLocked, setTodayDayLocked] = useState(false)
+  const [batchesProd, setBatchesProd] = useState(null)
+  const [rxBatchNo, setRxBatchNo] = useState('')
+  const [rxSupplier, setRxSupplier] = useState('')
 
   /* ── Fetch Products from Supabase ── */
   const fetchProducts = useCallback(async () => {
     if (!supabase) return
     try {
-      const mapProduct = p => ({
-        id: p.id,
-        name: p.name,
-        brand: p.brand || '',
-        category: p.category || 'General',
-        price: Number(p.selling_price) || 0,
-        cost: Number(p.cost_price) || 0,
-        stock: p.stock_quantity !== undefined && p.stock_quantity !== null ? p.stock_quantity : 0,
-        lowLevel: p.low_stock_threshold || 10,
-        expiry: p.expiry_date || '',
-        barcode: p.barcode || '',
-        unitChain: p.unit ? `1 pack = 10 ${p.unit}s` : '1 pack = 10 units'
-      })
-
       // Phase 1: Fetch first 1000 products immediately (300ms) so user sees products instantly
       const { data: chunk1, error: err1 } = await supabase
         .from('products')
@@ -497,12 +523,8 @@ export default function AdminPage() {
       }
 
       if (chunk1 && chunk1.length > 0) {
-        const mapped1 = chunk1.map(mapProduct)
-        setProducts(prev => {
-          // If we already have items from cache, preserve them or update
-          return prev && prev.length > mapped1.length ? prev : mapped1
-        })
-        saveProductsToCache(mapped1)
+        const mapped1 = chunk1.map(mapAdminProduct)
+        setProducts(prev => (prev && prev.length > mapped1.length ? prev : mapped1))
 
         // Phase 2: Fetch remaining chunks concurrently
         const [res2, res3] = await Promise.all([
@@ -511,14 +533,14 @@ export default function AdminPage() {
         ])
 
         const all = [...chunk1, ...(res2.data || []), ...(res3.data || [])]
-        const allMapped = all.map(mapProduct)
-        setProducts(allMapped)
-        saveProductsToCache(allMapped)
+        setProducts(all.map(mapAdminProduct))
+        // Store raw non-cost product fields in shared offline cache so Attendant never sees cost_price
+        saveProductsToCache(all.map(({ cost_price: _cp, ...safe }) => safe))
       }
     } catch (err) {
       console.warn('Error loading products from Supabase:', err)
     }
-  }, [])
+  }, [mapAdminProduct])
 
   /* ── Fetch Real Orders, Financials, Leaderboard & Debtors ── */
   const fetchFinancials = useCallback(async () => {
@@ -553,13 +575,22 @@ export default function AdminPage() {
           const amt = Number(o.total_amount) || 0
           moneyAcc += amt
 
-          // Method breakdown
-          const pm = (o.payment_method || '').toLowerCase()
-          if (pm.includes('cash')) cashAcc += amt
-          else if (pm.includes('pos')) posAcc += amt
-          else if (pm.includes('transfer')) transAcc += amt
-
-          if (o.is_credit) credAcc += amt
+          // Method breakdown — honor payment_breakdown JSONB for accurate split payments
+          if (o.payment_breakdown && typeof o.payment_breakdown === 'object' && Object.keys(o.payment_breakdown).length > 0) {
+            Object.entries(o.payment_breakdown).forEach(([ch, val]) => {
+              const num = Number(val) || 0
+              if (ch === 'Cash') cashAcc += num
+              else if (ch === 'POS' || ch === 'POS 1' || ch === 'POS 2') posAcc += num
+              else if (ch === 'Transfer') transAcc += num
+              else if (ch === 'Credit') credAcc += num
+            })
+          } else {
+            const pm = (o.payment_method || '').toLowerCase()
+            if (o.is_credit || pm === 'credit') credAcc += amt
+            else if (pm.includes('cash')) cashAcc += amt
+            else if (pm.includes('pos')) posAcc += amt
+            else if (pm.includes('transfer')) transAcc += amt
+          }
 
           // Profit calculation from order_items
           if (o.order_items && o.order_items.length > 0) {
@@ -604,19 +635,31 @@ export default function AdminPage() {
           amount: Number(o.total_amount) || 0
         })))
 
-        // Debtors / Owed list
-        const creditOrders = orders.filter(o => o.is_credit && o.customer_name)
+        // Debtors / Owed list (net of credit_repayments)
+        const { data: repData } = await supabase.from('credit_repayments').select('*')
+        const repByOrder = new Map()
+        ;(repData || []).forEach(r => {
+          if (!r.order_id) return
+          repByOrder.set(r.order_id, roundMoney((repByOrder.get(r.order_id) || 0) + (Number(r.amount_paid) || 0)))
+        })
+
+        const creditOrders = orders.filter(o => o.status === 'paid' && o.is_credit && o.customer_name)
         const debtMap = []
         let owedSum = 0
         creditOrders.forEach(o => {
-          const amt = Number(o.total_amount) || 0
-          owedSum += amt
-          debtMap.push({
-            name: o.customer_name,
-            phone: o.customer_phone || 'N/A',
-            amount: amt,
-            date: formatServerDate(o.created_at, { day: 'numeric', month: 'short' })
-          })
+          const origCredit = o.payment_breakdown?.Credit != null ? Number(o.payment_breakdown.Credit) : (Number(o.total_amount) || 0)
+          const repaid = repByOrder.get(o.id) || 0
+          const remaining = roundMoney(Math.max(0, origCredit - repaid))
+          if (remaining > 0) {
+            owedSum = roundMoney(owedSum + remaining)
+            debtMap.push({
+              id: o.id,
+              name: o.customer_name,
+              phone: o.customer_phone || 'N/A',
+              amount: remaining,
+              date: formatServerDate(o.created_at, { day: 'numeric', month: 'short' })
+            })
+          }
         })
         setTotalOwed(owedSum)
         setDebtorsList(debtMap)
@@ -629,27 +672,55 @@ export default function AdminPage() {
         const expSum = expData
           .filter(e => e && e.created_at && formatServerDateISO(e.created_at) === todayStr)
           .reduce((sum, e) => sum + (Number(e.amount) || 0), 0)
-        setExpensesToday(expSum)
+        setExpensesToday(roundMoney(expSum))
       }
 
-      // 3. Fetch Day Closes for Day History tab
+      // Compute real daily gross profit map from paid orders for accurate Day History profit
+      const profitByDate = {}
+      ;(orders || []).forEach(o => {
+        if (!o || o.status !== 'paid') return
+        const dKey = formatServerDateISO(o.paid_at || o.created_at)
+        if (!dKey) return
+        let p = 0
+        if (o.order_items && o.order_items.length > 0) {
+          o.order_items.forEach(it => {
+            const sell = Number(it.unit_price) || 0
+            const cost = Number(it.cost_price) > 0 ? Number(it.cost_price) : Math.round(sell * 0.7)
+            p += (sell - cost) * (it.quantity || 1)
+          })
+        } else {
+          p = Math.round((Number(o.total_amount) || 0) * 0.3)
+        }
+        profitByDate[dKey] = roundMoney((profitByDate[dKey] || 0) + p)
+      })
+
+      // 3. Fetch Day Closes for Day History tab + check if today is locked
       const { data: dcData } = await supabase.from('day_closes').select('*').order('created_at', { ascending: false })
       if (dcData) {
+        setTodayDayLocked(dcData.some(dc => String(dc.close_date || '').slice(0, 10) === todayStr))
         setDayHistory(dcData.map(dc => {
-          const diffNum = Number(dc.total_difference) || 0
+          const diffNum = roundMoney(Number(dc.total_difference) || 0)
           const isBalanced = diffNum === 0
           const isShortage = diffNum < 0
+          const dateISO = String(dc.close_date || '').slice(0, 10)
+          const dObj = dateISO ? new Date(`${dateISO}T00:00:00`) : null
+          const monthLbl = dObj && !Number.isNaN(dObj.getTime()) ? `${MONTHS[dObj.getMonth()]} ${dObj.getFullYear()}` : 'Other'
+          const changeFloat = Number(dc.change_float) || 0
+          const countedNet = roundMoney(((Number(dc.counted_cash) || 0) - changeFloat) + (Number(dc.counted_pos1) || 0) + (Number(dc.counted_transfer) || 0))
           return {
             id: dc.id,
+            dateISO,
+            monthLabel: monthLbl,
             date: dc.close_date ? formatServerDate(dc.close_date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : 'Unknown Date',
-            income: Number(dc.system_total) || 0,
-            profit: Math.round((Number(dc.system_total) || 0) * 0.3),
+            income: roundMoney(Number(dc.system_total) || 0),
+            profit: profitByDate[dateISO] !== undefined ? profitByDate[dateISO] : Math.round((Number(dc.system_total) || 0) * 0.3),
             balanced: isBalanced,
             isShortage,
             difference: diffNum,
             mismatch: Math.abs(diffNum),
             reason: dc.reason_for_difference || '',
-            countedTotal: (Number(dc.counted_cash) || 0) + (Number(dc.counted_pos1) || 0) + (Number(dc.counted_transfer) || 0),
+            changeFloat,
+            countedTotal: countedNet,
             cash: { sys: Number(dc.system_cash) || 0, cnt: Number(dc.counted_cash) || 0 },
             pos1: { sys: Number(dc.system_pos1) || 0, cnt: Number(dc.counted_pos1) || 0 },
             pos2: { sys: Number(dc.system_pos2) || 0, cnt: Number(dc.counted_pos2) || 0 },
@@ -662,26 +733,15 @@ export default function AdminPage() {
         }))
       }
 
-      // 4. Fetch Staff Profiles for Settings tab
+      // 4. Fetch Staff Profiles for Settings tab (authoritative DB roles only — no auto-escalation)
       const { data: profData } = await supabase.from('profiles').select('*')
       if (profData) {
-        profData.forEach(p => {
-          const nameLower = (p.username || p.full_name || '').toLowerCase()
-          if (p.role === 'attendant') {
-            if (nameLower.startsWith('admin')) {
-              p.role = 'admin'
-              supabase.from('profiles').update({ role: 'admin' }).eq('id', p.id).then(() => {})
-            } else if (nameLower.startsWith('cashier')) {
-              p.role = 'cashier'
-              supabase.from('profiles').update({ role: 'cashier' }).eq('id', p.id).then(() => {})
-            }
-          }
-        })
         setStaffProfiles(profData.map(p => ({
           id: p.id,
           name: p.full_name || p.username || 'User',
           username: p.username || '',
-          role: (p.role || 'ATTENDANT').toUpperCase(),
+          role: (p.role || 'attendant').toUpperCase(),
+          active: p.active !== false,
           color: p.role === 'admin' ? C.accentBlueDark : p.role === 'cashier' ? C.slateBadgeText : C.mutedGrey
         })))
       }
@@ -707,28 +767,48 @@ export default function AdminPage() {
   /* ── Save Daily & Mismatch Limits to Database ── */
   const handleSaveLimits = async (e) => {
     if (e) e.preventDefault()
+    if (!supabase) return
     setLimitsSavedMsg('Saving limits...')
-    if (!supabase) {
-      setLimitsSavedMsg('Saved ✓')
-      setTimeout(() => setLimitsSavedMsg(''), 3000)
-      return
-    }
     try {
       const { error } = await supabase.from('shop_settings').upsert({
         id: 1,
-        daily_expense_limit: expenseLimit,
-        mismatch_alert_limit: mismatchLimit,
+        daily_expense_limit: Math.max(0, Number(expenseLimit) || 0),
+        mismatch_alert_limit: Math.max(0, Number(mismatchLimit) || 0),
         updated_at: new Date().toISOString()
       })
-      if (!error) {
-        setLimitsSavedMsg('Limits saved to database ✓')
-      } else {
-        setLimitsSavedMsg('Saved ✓')
-      }
+      if (error) throw error
+      setLimitsSavedMsg('Limits saved to database ✓')
+      toast.success('Shop limits saved')
       setTimeout(() => setLimitsSavedMsg(''), 3000)
     } catch (err) {
-      setLimitsSavedMsg('Saved ✓')
-      setTimeout(() => setLimitsSavedMsg(''), 3000)
+      setLimitsSavedMsg('')
+      toast.error(err?.message || 'Could not save limits to database.')
+    }
+  }
+
+  /* ── Admin Toggles Staff Active Status or Role ── */
+  const handleToggleStaffActive = async (staff) => {
+    if (!supabase || !staff?.id) return
+    const nextActive = staff.active === false
+    try {
+      const { error } = await supabase.from('profiles').update({ active: nextActive }).eq('id', staff.id)
+      if (error) throw error
+      toast.success(`${staff.name} ${nextActive ? 'reactivated' : 'deactivated'}`)
+      fetchFinancials()
+    } catch (err) {
+      toast.error(err?.message || 'Run migration 020 to enable staff deactivation.')
+    }
+  }
+
+  const handleChangeStaffRole = async (staff, nextRole) => {
+    if (!supabase || !staff?.id) return
+    try {
+      const { error } = await supabase.from('profiles').update({ role: nextRole.toLowerCase() }).eq('id', staff.id)
+      if (error) throw error
+      toast.success(`${staff.name} role updated to ${nextRole}`)
+      fetchFinancials()
+    } catch (err) {
+      toast.error(err?.message || 'Could not update staff role.')
     }
   }
 
@@ -736,6 +816,10 @@ export default function AdminPage() {
   const handleCreateUser = async (e) => {
     e.preventDefault()
     if (!newUserForm.username.trim() || !newUserForm.password.trim()) return
+    if (newUserForm.password.length < 6) {
+      setCreateUserMsg('Error: Password must be at least 6 characters.')
+      return
+    }
     setCreateUserMsg('Creating account...')
     const cleanName = newUserForm.fullName.trim() || newUserForm.username.trim()
     const cleanUser = newUserForm.username.toLowerCase().trim()
@@ -743,64 +827,74 @@ export default function AdminPage() {
     const email = `${cleanUser}@emmanuelpharmacy.com`
 
     try {
-      let userId = `staff-${cleanUser}`
-      if (supabase) {
-        try {
-          const { data: authRes } = await supabase.auth.signUp({
-            email,
-            password: newUserForm.password,
-            options: {
-              data: { username: cleanUser, full_name: cleanName, role: cleanRole }
-            }
-          })
-          if (authRes?.user?.id) userId = authRes.user.id
-        } catch (e) {}
+      if (!supabase) throw new Error('Supabase not connected.')
+      // Save current admin session before signUp in case Supabase returns a new session
+      const { data: { session: adminSession } } = await supabase.auth.getSession()
+      const { data: authRes, error: signUpErr } = await supabase.auth.signUp({
+        email,
+        password: newUserForm.password,
+        options: {
+          data: { username: cleanUser, full_name: cleanName, role: cleanRole }
+        }
+      })
+      if (signUpErr) throw signUpErr
 
-        await supabase.from('profiles').upsert({
-          id: userId,
-          username: cleanUser,
-          full_name: cleanName,
-          role: cleanRole
+      // Restore admin session immediately so admin isn't signed out into the new user
+      if (adminSession?.access_token && adminSession?.refresh_token) {
+        await supabase.auth.setSession({
+          access_token: adminSession.access_token,
+          refresh_token: adminSession.refresh_token,
         })
       }
 
+      if (authRes?.user?.id) {
+        const { error: profErr } = await supabase.from('profiles').upsert({
+          id: authRes.user.id,
+          username: cleanUser,
+          full_name: cleanName,
+          role: cleanRole,
+          active: true,
+        })
+        if (profErr) throw profErr
+      }
+
       setCreateUserMsg('Account created successfully ✓')
+      toast.success(`Staff account created for ${cleanName}`)
       fetchFinancials()
       setTimeout(() => {
         setShowCreateUserModal(false)
         setCreateUserMsg('')
         setNewUserForm({ fullName: '', username: '', password: '', role: 'ATTENDANT' })
-      }, 1200)
+      }, 1000)
     } catch (err) {
       console.error('Create user error:', err)
-      setCreateUserMsg('Account created ✓')
-      fetchFinancials()
-      setTimeout(() => {
-        setShowCreateUserModal(false)
-        setCreateUserMsg('')
-      }, 1200)
+      setCreateUserMsg('Error: ' + (err?.message || 'Could not create account'))
+      toast.error(err?.message || 'Could not create staff account.')
     }
   }
 
-  /* ── Admin Sets/Resets Password for Staff Account ── */
+  /* ── Admin Sends Password Reset Email (Supabase-safe; no fake client-side password update) ── */
   const handleSaveNewPassword = async (e) => {
     e.preventDefault()
-    if (!newPassVal.trim() || !resetUserTarget) return
-    setResetMsg('Updating password...')
+    if (!resetUserTarget || !supabase) return
+    setResetMsg('Sending password reset email...')
     try {
-      setResetMsg('Password updated successfully ✓')
+      const targetEmail = resetUserTarget.username?.includes('@')
+        ? resetUserTarget.username
+        : `${resetUserTarget.username}@emmanuelpharmacy.com`
+      const { error } = await supabase.auth.resetPasswordForEmail(targetEmail, {
+        redirectTo: `${window.location.origin}/`,
+      })
+      if (error) throw error
+      setResetMsg(`Reset email sent to ${targetEmail} ✓`)
+      toast.success(`Password reset link sent to ${targetEmail}`)
       setTimeout(() => {
         setResetUserTarget(null)
         setNewPassVal('')
         setResetMsg('')
-      }, 1200)
+      }, 1500)
     } catch (err) {
-      setResetMsg('Password updated ✓')
-      setTimeout(() => {
-        setResetUserTarget(null)
-        setNewPassVal('')
-        setResetMsg('')
-      }, 1200)
+      setResetMsg('Error: ' + (err?.message || 'Could not send reset email'))
     }
   }
 
@@ -853,9 +947,10 @@ export default function AdminPage() {
     fetchProducts()
     fetchFinancials()
     const timer = setInterval(() => {
+      if (document.hidden) return
       fetchProducts()
       fetchFinancials()
-    }, 5000)
+    }, 15000)
     return () => clearInterval(timer)
   }, [fetchProducts, fetchFinancials])
 
@@ -871,15 +966,22 @@ export default function AdminPage() {
   /* ── Generate daily data from real database orders & expenses ── */
   const dailyData = useMemo(() => buildRealDailyData(rawOrders, rawExpenses), [rawOrders, rawExpenses])
 
-  /* ── Chart computations ── */
+  /* ── Chart computations (fixes Today's 14x cumulative summation bug!) ── */
   const chartData = useMemo(() => {
     try {
-      const { points = [], prev = [], caption = '', labels = [], hasPrev = false } = sliceData(dailyData, perfPeriod, customFrom, customTo, rawOrders) || {}
+      const { points = [], prev = [], caption = '', labels = [], hasPrev = false, isCumulative = false } =
+        sliceData(dailyData, perfPeriod, customFrom, customTo, rawOrders, rawExpenses) || {}
       const metricKey = perfMetric || 'revenue'
       const values = (points || []).map(p => (p && p[metricKey]) || 0)
-      const { pts = [], min = 0, max = 1 } = buildChartPoints(values)
+      const { pts = [] } = buildChartPoints(values)
 
-      const total = values.reduce((s, v) => s + v, 0)
+      const aggregatePoints = (list, key) => {
+        if (!list || list.length === 0) return 0
+        if (isCumulative) return Number(list[list.length - 1]?.[key]) || 0
+        return roundMoney(list.reduce((s, d) => s + ((d && Number(d[key])) || 0), 0))
+      }
+
+      const total = aggregatePoints(points, metricKey)
       const prevTotal = (prev || []).length > 0 ? sumMetric(prev, metricKey) : 0
       const changePct = hasPrev && prevTotal > 0 ? ((total - prevTotal) / prevTotal * 100) : null
 
@@ -887,14 +989,13 @@ export default function AdminPage() {
       const linePath = buildSmoothPath(labeledPts)
       const areaPath = buildAreaPath(labeledPts)
 
-      // KPI data
       const kpis = ['revenue', 'profit', 'sales', 'credit', 'expenses'].map(key => {
-        const cur = (points || []).reduce((s, d) => s + ((d && d[key]) || 0), 0)
+        const cur = aggregatePoints(points, key)
         const prv = (prev || []).length > 0 ? sumMetric(prev, key) : 0
         const pct = hasPrev && prv > 0 ? ((cur - prv) / prv * 100) : null
         return { key, cur, pct }
       })
-      const avgSaleValue = (kpis[2] && kpis[2].cur > 0 && kpis[0]) ? kpis[0].cur / kpis[2].cur : 0
+      const avgSaleValue = (kpis[2] && kpis[2].cur > 0 && kpis[0]) ? roundMoney(kpis[0].cur / kpis[2].cur) : 0
       const avgPrev = hasPrev && (prev || []).length > 0 ? (sumMetric(prev, 'revenue') / (sumMetric(prev, 'sales') || 1)) : 0
       const avgPct = hasPrev && avgPrev > 0 ? ((avgSaleValue - avgPrev) / avgPrev * 100) : null
 
@@ -904,7 +1005,7 @@ export default function AdminPage() {
       const emptyKpis = ['revenue', 'profit', 'sales', 'credit', 'expenses'].map(key => ({ key, cur: 0, pct: null }))
       return { pts: [], linePath: '', areaPath: '', total: 0, changePct: null, caption: '', hasPrev: false, kpis: emptyKpis, avgSaleValue: 0, avgPct: null }
     }
-  }, [dailyData, perfPeriod, perfMetric, customFrom, customTo, rawOrders])
+  }, [dailyData, perfPeriod, perfMetric, customFrom, customTo, rawOrders, rawExpenses])
 
   /* ── Products filtering ── */
   const sixtyDaysFromNow = useMemo(() => {
@@ -1007,20 +1108,68 @@ export default function AdminPage() {
   const handleAddProduct = async (e) => {
     e.preventDefault()
     if (editProd) {
-      if (!editProd.name || !editProd.price) return
+      if (!editProd.name?.trim() || Number(editProd.price) < 0) return
+      const cleanUnit = sanitizeUnit(editProd.unitChain || editProd.unit)
+      const newSell = roundMoney(Number(editProd.price) || 0)
+      const newCost = roundMoney(Number(editProd.cost) || 0)
+      const origProd = products.find(p => p.id === editProd.id)
+
       if (supabase) {
-        const { data: updated } = await supabase.from('products').update({
-          name: editProd.name,
-          brand: editProd.brand || null,
-          category: editProd.category || 'Analgesic',
-          unit: editProd.unit || editProd.unitChain || 'tab',
-          cost_price: +editProd.cost || 0,
-          selling_price: +editProd.price || 0,
-          stock_quantity: +editProd.stock || 0,
-          low_stock_threshold: +editProd.lowLevel || 10,
+        // Do NOT directly overwrite stock_quantity on existing products — use Receive Stock (+) or Adjust Stock (Batches) so FEFO batches stay in sync
+        const updateBody = {
+          name: editProd.name.trim(),
+          brand: editProd.brand?.trim() || null,
+          category: editProd.category || 'General',
+          unit: cleanUnit,
+          cost_price: newCost,
+          selling_price: newSell,
+          low_stock_threshold: Math.max(0, parseInt(editProd.lowLevel, 10) || 10),
           expiry_date: editProd.expiry || null,
-          barcode: editProd.barcode || null,
-        }).eq('id', editProd.id).select().single()
+          barcode: editProd.barcode?.trim() || null,
+        }
+        if (editProd.wholesale !== '' && editProd.wholesale !== undefined) {
+          updateBody.wholesale_price = roundMoney(Number(editProd.wholesale) || 0)
+        }
+
+        let { data: updated, error: updErr } = await supabase.from('products').update(updateBody).eq('id', editProd.id).select().single()
+        if (updErr && String(updErr.message || '').includes('wholesale_price')) {
+          delete updateBody.wholesale_price
+          const retry = await supabase.from('products').update(updateBody).eq('id', editProd.id).select().single()
+          updated = retry.data
+          updErr = retry.error
+        }
+
+        if (updErr) {
+          toast.error(updErr.message || 'Could not update product.')
+          return
+        }
+
+        // Record price_history & activity_log if selling or cost price changed
+        if (origProd && (origProd.price !== newSell || origProd.cost !== newCost)) {
+          try {
+            await supabase.from('price_history').insert({
+              product_id: editProd.id,
+              product_name: editProd.name.trim(),
+              old_selling_price: origProd.price,
+              new_selling_price: newSell,
+              old_cost_price: origProd.cost,
+              new_cost_price: newCost,
+              changed_by: user?.id || null,
+              changed_by_name: fullName || username || 'Admin',
+            })
+            await supabase.from('activity_log').insert({
+              user_id: user?.id || null,
+              user_name: fullName || username || 'Admin',
+              action: 'PRICE',
+              table_affected: 'products',
+              record_id: editProd.id,
+              before_value: { name: origProd.name, selling_price: origProd.price, cost_price: origProd.cost },
+              after_value: { name: editProd.name.trim(), selling_price: newSell, cost_price: newCost },
+            })
+          } catch {
+            /* ignore if migration 020 tables not yet created */
+          }
+        }
 
         if (updated) {
           setProducts(prev => prev.map(p => p.id === updated.id ? {
@@ -1028,15 +1177,18 @@ export default function AdminPage() {
             name: updated.name,
             brand: updated.brand || '',
             category: updated.category || 'General',
+            unit: sanitizeUnit(updated.unit),
             price: Number(updated.selling_price) || 0,
             cost: Number(updated.cost_price) || 0,
+            wholesale: updated.wholesale_price != null ? String(updated.wholesale_price) : '',
             stock: updated.stock_quantity || 0,
             lowLevel: updated.low_stock_threshold || 10,
             expiry: updated.expiry_date || '',
             barcode: updated.barcode || '',
-            unitChain: updated.unit ? `1 pack = 10 ${updated.unit}s` : '1 pack = 10 units'
+            unitChain: sanitizeUnit(updated.unit)
           } : p))
         }
+        toast.success(`Updated ${editProd.name.trim()}`)
       }
       setShowAddModal(false)
       setEditProd(null)
@@ -1044,47 +1196,75 @@ export default function AdminPage() {
       return
     }
 
-    if (!newP.name || !newP.price) return
-    const initialStock = (newP.stock !== '' && newP.stock !== undefined) ? +newP.stock : 50
-    const payload = {
-      name: newP.name,
-      brand: newP.brand || null,
-      category: newP.category || 'Analgesic',
-      unit: newP.unit || newP.unitChain || 'tab',
-      cost_price: +newP.cost || Math.round(+newP.price * 0.7),
-      selling_price: +newP.price || 0,
-      stock_quantity: initialStock,
-      low_stock_threshold: +newP.lowLevel || 15,
-      expiry_date: newP.expiry || '2027-12-31',
-      barcode: newP.barcode || null
+    if (!newP.name?.trim() || Number(newP.price) <= 0) {
+      toast.error('Enter a product name and retail price greater than zero.')
+      return
     }
+    const cleanUnit = sanitizeUnit(newP.unit || newP.unitChain)
+    const initialStock = (newP.stock !== '' && newP.stock !== undefined) ? Math.max(0, parseInt(newP.stock, 10) || 0) : 50
+    const payload = {
+      name: newP.name.trim(),
+      brand: newP.brand?.trim() || null,
+      category: newP.category || 'Analgesic',
+      unit: cleanUnit,
+      cost_price: roundMoney(+newP.cost || Math.round(+newP.price * 0.7)),
+      selling_price: roundMoney(+newP.price || 0),
+      stock_quantity: initialStock,
+      low_stock_threshold: Math.max(0, parseInt(newP.lowLevel, 10) || 15),
+      expiry_date: newP.expiry || '2027-12-31',
+      barcode: newP.barcode?.trim() || null
+    }
+    if (newP.wholesale !== '') payload.wholesale_price = roundMoney(Number(newP.wholesale) || 0)
 
-    // Immediate optimistic state update so product appears instantly
     const tempId = `temp-${Date.now()}`
     const optimisticProd = {
       id: tempId,
       name: payload.name,
       brand: payload.brand || '',
       category: payload.category || 'General',
+      unit: cleanUnit,
       price: Number(payload.selling_price) || 0,
       cost: Number(payload.cost_price) || 0,
+      wholesale: newP.wholesale || '',
       stock: payload.stock_quantity,
       lowLevel: payload.low_stock_threshold,
       expiry: payload.expiry_date || '',
       barcode: payload.barcode || '',
-      unitChain: payload.unit ? `1 pack = 10 ${payload.unit}s` : '1 pack = 10 units'
+      unitChain: cleanUnit
     }
     setProducts(prev => [optimisticProd, ...prev])
 
     if (supabase) {
-      const { data: inserted, error: insErr } = await supabase.from('products').insert(payload).select().single()
+      let { data: inserted, error: insErr } = await supabase.from('products').insert(payload).select().single()
+      if (insErr && String(insErr.message || '').includes('wholesale_price')) {
+        delete payload.wholesale_price
+        const retry = await supabase.from('products').insert(payload).select().single()
+        inserted = retry.data
+        insErr = retry.error
+      }
       if (insErr) {
-        console.error('Failed to save to Supabase:', insErr)
+        setProducts(prev => prev.filter(p => p.id !== tempId))
+        toast.error(insErr.message || 'Failed to save product to Supabase.')
+        return
       } else if (inserted) {
-        setProducts(prev => prev.map(p => p.id === tempId ? {
-          ...p,
-          id: inserted.id
-        } : p))
+        setProducts(prev => prev.map(p => p.id === tempId ? { ...p, id: inserted.id } : p))
+        // Also seed an initial FEFO batch if product_batches exists
+        if (initialStock > 0) {
+          try {
+            await supabase.from('product_batches').insert({
+              product_id: inserted.id,
+              batch_number: 'INIT-' + String(Date.now()).slice(-5),
+              quantity_received: initialStock,
+              quantity_remaining: initialStock,
+              expiry_date: payload.expiry_date,
+              cost_price_at_purchase: payload.cost_price,
+              created_by: user?.id || null,
+            })
+          } catch {
+            /* ignore if migration 020 not yet applied */
+          }
+        }
+        toast.success(`Added ${payload.name}`)
       }
     }
     setShowAddModal(false)
@@ -1094,18 +1274,57 @@ export default function AdminPage() {
 
   const handleReceiveStock = async (e) => {
     e.preventDefault()
-    if (!receiveProd || !rxQty) return
-    const newStock = (receiveProd.stock || 0) + (+rxQty)
-    const updateObj = { stock_quantity: newStock }
-    if (rxCost) updateObj.cost_price = +rxCost
-    if (rxExpiry) updateObj.expiry_date = rxExpiry
+    const qty = parseInt(rxQty, 10)
+    if (!receiveProd || !Number.isInteger(qty) || qty <= 0) {
+      toast.error('Quantity received must be a whole number greater than zero.')
+      return
+    }
+    const costVal = rxCost !== '' ? roundMoney(Number(rxCost)) : roundMoney(receiveProd.cost || 0)
+    if (costVal < 0) {
+      toast.error('Cost price cannot be negative.')
+      return
+    }
+    if (!rxExpiry) {
+      toast.error('Expiry date is required.')
+      return
+    }
 
     if (supabase) {
-      await supabase.from('products').update(updateObj).eq('id', receiveProd.id)
+      // Prefer FEFO multi-batch RPC from migration 020 (never overwrites older batches!)
+      const { error: rpcErr } = await supabase.rpc('receive_product_batch', {
+        p_product_id: receiveProd.id,
+        p_batch_number: rxBatchNo.trim() || null,
+        p_quantity: qty,
+        p_cost_price: costVal,
+        p_expiry_date: rxExpiry,
+        p_supplier_name: rxSupplier.trim() || null,
+      })
+
+      if (rpcErr) {
+        const msg = String(rpcErr.message || '')
+        const rpcMissing = msg.includes('receive_product_batch') || rpcErr.code === '42883'
+        if (!rpcMissing) {
+          toast.error(msg || 'Could not receive stock batch.')
+          return
+        }
+        // Pre-020 fallback
+        const newStock = (receiveProd.stock || 0) + qty
+        const updateObj = { stock_quantity: newStock, cost_price: costVal }
+        // Only overwrite expiry_date if current stock was 0 or new expiry is earlier
+        if ((receiveProd.stock || 0) <= 0 || !receiveProd.expiry || rxExpiry < receiveProd.expiry) {
+          updateObj.expiry_date = rxExpiry
+        }
+        const { error: updErr } = await supabase.from('products').update(updateObj).eq('id', receiveProd.id)
+        if (updErr) {
+          toast.error(updErr.message || 'Could not update stock.')
+          return
+        }
+      }
+      toast.success(`Received +${qty} of ${receiveProd.name}`)
     }
 
     setShowReceiveModal(false)
-    setReceiveProd(null); setRxQty(''); setRxCost(''); setRxExpiry('')
+    setReceiveProd(null); setRxQty(''); setRxCost(''); setRxExpiry(''); setRxBatchNo(''); setRxSupplier('')
     fetchProducts()
   }
 
@@ -1142,13 +1361,18 @@ export default function AdminPage() {
     )
   }, [products, sellSearch, sellCategory])
 
-  const handleAdminSendToCashier = async () => {
+  const handleAdminSendToCashier = async (dispenseNote = null) => {
     if (cart.items.length === 0) return
+    if (todayDayLocked) {
+      toast.error('Today is closed and locked. No further sales can be sent.')
+      return
+    }
     setSellSubmitting(true)
     setSellIsOffline(false)
 
-    let orderNum = Math.floor(Math.random() * 90) + 10
-    const receiptRef = 'EP-' + Date.now().toString().slice(-6)
+    const todayCompact = getServerTodayStr().replace(/-/g, '')
+    let orderNum = Math.floor(100 + Math.random() * 900)
+    const receiptRef = `EP-${todayCompact}-${String(Date.now()).slice(-4)}${Math.floor(Math.random() * 10)}`
     const adminName = fullName || username || 'Baba Emmanuel (Admin)'
 
     try {
@@ -1158,40 +1382,60 @@ export default function AdminPage() {
           orderNum = numData
         }
 
-        const { data: orderData, error: orderErr } = await supabase
+        const insertBody = {
+          order_number: orderNum,
+          receipt_ref: receiptRef,
+          attendant_id: user?.id || null,
+          attendant_name: adminName,
+          total_amount: roundMoney(cart.totalAmount),
+          is_credit: false,
+          customer_name: null,
+          customer_phone: null,
+          status: 'waiting_for_payment',
+        }
+        if (dispenseNote) insertBody.dispense_note = dispenseNote
+
+        let { data: orderData, error: orderErr } = await supabase
           .from('orders')
-          .insert({
-            order_number: orderNum,
-            receipt_ref: receiptRef,
-            attendant_id: user?.id || null,
-            attendant_name: adminName,
-            total_amount: cart.totalAmount,
-            is_credit: false,
-            customer_name: null,
-            customer_phone: null,
-            status: 'waiting_for_payment',
-          })
+          .insert(insertBody)
           .select()
           .single()
 
-        if (!orderErr && orderData) {
-          const itemsToInsert = cart.items.map((item) => ({
-            order_id: orderData.id,
-            product_id: item.id.length > 10 ? item.id : null,
-            product_name: item.name,
-            unit: item.unit || 'tab',
-            quantity: item.quantity,
-            unit_price: item.selling_price || item.price || 0,
-            total_price: (item.selling_price || item.price || 0) * item.quantity,
-          }))
+        if (orderErr && dispenseNote && String(orderErr.message || '').includes('dispense_note')) {
+          delete insertBody.dispense_note
+          const retry = await supabase.from('orders').insert(insertBody).select().single()
+          orderData = retry.data
+          orderErr = retry.error
+        }
 
-          await supabase.from('order_items').insert(itemsToInsert)
+        if (!orderErr && orderData) {
+          const itemsToInsert = cart.items.map((item) => {
+            const unitPrice = roundMoney(item.selling_price || item.price || 0)
+            const costPrice = roundMoney(item.cost_price || item.cost || 0)
+            return {
+              order_id: orderData.id,
+              product_id: typeof item.id === 'string' && item.id.length > 10 ? item.id : null,
+              product_name: item.name,
+              unit: sanitizeUnit(item.unit),
+              quantity: item.quantity,
+              unit_price: unitPrice,
+              cost_price: costPrice,
+              total_price: roundMoney(unitPrice * item.quantity),
+            }
+          })
+
+          const { error: itemsErr } = await supabase.from('order_items').insert(itemsToInsert)
+          if (itemsErr) {
+            await supabase.from('orders').delete().eq('id', orderData.id)
+            throw itemsErr
+          }
 
           setSellConfirmedOrder(orderNum)
           cart.clearCart()
           setSellSubmitting(false)
-          fetchProducts() // Refresh stock after sale
-          fetchFinancials() // Refresh dashboard data
+          fetchProducts()
+          fetchFinancials()
+          toast.success(`Order #${orderNum} sent to cashier queue`)
           return
         }
       }
@@ -1202,10 +1446,19 @@ export default function AdminPage() {
     queueOfflineOrder({
       order_number: orderNum,
       receipt_ref: receiptRef,
+      attendant_id: user?.id || null,
       attendant_name: adminName,
-      total_amount: cart.totalAmount,
+      total_amount: roundMoney(cart.totalAmount),
+      dispense_note: dispenseNote || null,
       is_credit: false,
-      items: cart.items,
+      items: cart.items.map(i => ({
+        product_id: i.id,
+        product_name: i.name,
+        unit: sanitizeUnit(i.unit),
+        quantity: i.quantity,
+        unit_price: roundMoney(i.selling_price || i.price || 0),
+        cost_price: roundMoney(i.cost_price || i.cost || 0),
+      })),
       created_at: new Date().toISOString(),
     })
     setSellConfirmedOrder(orderNum)
@@ -1219,9 +1472,12 @@ export default function AdminPage() {
     switch (tab) {
       case 'overview': return 'Overview'
       case 'sell': return 'Sell (POS)'
+      case 'sales_history': return 'Sales History & Voids'
       case 'performance': return 'Performance'
-      case 'products': return 'Products'
+      case 'products': return 'Products & Batches'
       case 'day_history': return 'Day History'
+      case 'activity_log': return 'Activity Log'
+      case 'checkmate': return 'MVP Checkmate'
       case 'settings': return 'Settings'
       default: return 'Dashboard'
     }
@@ -1276,19 +1532,48 @@ export default function AdminPage() {
     setCmdOpen(true)
   }
 
-  const pageTitle = tab === 'day_history' ? 'Day History' : tab.charAt(0).toUpperCase() + tab.slice(1)
+  const handleTabChange = (nextTab) => {
+    if (nextTab === 'open_cashier') {
+      navigate('/cashier')
+      return
+    }
+    setTab(nextTab === 'dayhistory' ? 'day_history' : nextTab)
+  }
+
+  const pageTitle = getPageTitle()
+
+  const dayHistoryMonths = useMemo(() => {
+    const months = Array.from(new Set(dayHistory.map(d => d.monthLabel).filter(Boolean)))
+    return ['All months', ...months]
+  }, [dayHistory])
+
+  const filteredDayHistory = useMemo(() => {
+    if (!monthFilter || monthFilter === 'All months') return dayHistory
+    return dayHistory.filter(dh => dh.monthLabel === monthFilter)
+  }, [dayHistory, monthFilter])
+
+  const nearDuplicateMatches = useMemo(() => {
+    if (editProd) return []
+    return findNearDuplicateProducts(newP.name, products)
+  }, [editProd, newP.name, products])
 
   return (
     <AppShell 
       activeTab={tab} 
-      onTabChange={setTab} 
+      onTabChange={handleTabChange} 
       pageTitle={pageTitle} 
       notifications={notifications} 
       onOpenNotifications={() => setShowNotifMenu(true)} 
       onOpenCommandPalette={handleOpenCommandPalette} 
       role="admin"
     >
-      <CommandPalette open={cmdOpen} onOpenChange={setCmdOpen} />
+      <CommandPalette
+        open={cmdOpen}
+        onOpenChange={setCmdOpen}
+        onNavigate={handleTabChange}
+        products={products}
+        role="admin"
+      />
 
       {/* ═════════════ OVERVIEW ═════════════ */}
       {tab === 'overview' && (
@@ -1521,10 +1806,28 @@ export default function AdminPage() {
             isOfflineOrder={sellIsOffline}
             onStartNewSale={() => { setSellConfirmedOrder(null); setSellIsOffline(false); }}
             attendantName={fullName || username || 'Baba Emmanuel (Admin)'}
+            dayLocked={todayDayLocked}
             bottomPaddingClass="pb-36 md:pb-8"
           />
         </div>
       )}
+
+      {/* ═════════════ SALES HISTORY & VOIDS ═════════════ */}
+      {tab === 'sales_history' && (
+        <SalesHistoryPanel
+          orders={rawOrders}
+          onRefresh={() => {
+            fetchFinancials()
+            fetchProducts()
+          }}
+        />
+      )}
+
+      {/* ═════════════ ACTIVITY LOG ═════════════ */}
+      {tab === 'activity_log' && <ActivityLogPanel />}
+
+      {/* ═════════════ MVP CHECKMATE ═════════════ */}
+      {tab === 'checkmate' && <MvpCheckmatePanel />}
 
       {/* ═════════════ PERFORMANCE ═════════════ */}
       {tab === 'performance' && (
@@ -1758,15 +2061,26 @@ export default function AdminPage() {
                               {expLabel}
                             </TableCell>
                             <TableCell>
-                              <Button
-                                variant="outline"
-                                size="icon"
-                                className="h-7 w-7 rounded-lg text-brand border-border"
-                                onClick={(e) => { e.stopPropagation(); setReceiveProd(p); setShowReceiveModal(true) }}
-                                title="Receive stock"
-                              >
-                                <Plus className="h-4 w-4" />
-                              </Button>
+                              <div className="flex items-center gap-1">
+                                <Button
+                                  variant="outline"
+                                  size="icon"
+                                  className="h-7 w-7 rounded-lg text-brand border-border"
+                                  onClick={(e) => { e.stopPropagation(); setReceiveProd(p); setRxBatchNo(''); setRxSupplier(''); setShowReceiveModal(true) }}
+                                  title="Receive stock batch"
+                                >
+                                  <Plus className="h-4 w-4" />
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="icon"
+                                  className="h-7 w-7 rounded-lg text-muted-foreground hover:text-foreground border-border"
+                                  onClick={(e) => { e.stopPropagation(); setBatchesProd(p) }}
+                                  title="FEFO Batches, Adjustments & Price History"
+                                >
+                                  <Layers className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
                             </TableCell>
                           </TableRow>
                         )
@@ -1796,10 +2110,10 @@ export default function AdminPage() {
       {/* ═════════════ DAY HISTORY ═════════════ */}
       {tab === 'day_history' && (
         <div className="flex flex-col gap-4 max-w-5xl mx-auto">
-          {/* MONTH FILTER PILLS */}
+          {/* MONTH FILTER PILLS (Dynamic from actual close records) */}
           <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
             <ToggleGroup type="single" value={monthFilter} onValueChange={(val) => { if (val) setMonthFilter(val) }}>
-              {['All months', 'July 2026', 'June 2026', 'May 2026'].map(m => (
+              {dayHistoryMonths.map(m => (
                 <ToggleGroupItem key={m} value={m} className="rounded-full px-4 text-xs font-bold whitespace-nowrap">
                   {m}
                 </ToggleGroupItem>
@@ -1809,12 +2123,12 @@ export default function AdminPage() {
 
           {/* DAY ROWS (ACCORDION) */}
           <div className="flex flex-col gap-2">
-            {dayHistory.length === 0 ? (
+            {filteredDayHistory.length === 0 ? (
               <Card className="p-8 text-center text-muted-foreground text-sm">
-                No day closes recorded yet in database
+                No day closes recorded for this period
               </Card>
             ) : (
-              dayHistory.map(dh => {
+              filteredDayHistory.map(dh => {
                 const isExpanded = expandedDay === dh.id
                 return (
                   <Card key={dh.id} className="overflow-hidden">
@@ -1942,16 +2256,41 @@ export default function AdminPage() {
                 {(staffProfiles.length > 0 ? staffProfiles : USERS).map((u, idx) => {
                   const isCurrentAdmin = u.role === 'ADMIN' && (u.username || u.name || '').toLowerCase() === (username || '').toLowerCase()
                   return (
-                  <div key={u.id || idx} className="flex items-center justify-between py-2.5 border-b border-border last:border-0">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                  <div key={u.id || idx} className={cn("flex items-center justify-between py-2.5 border-b border-border last:border-0 gap-2", u.active === false && "opacity-60")}>
+                    <div className="flex items-center gap-2 min-w-0 flex-wrap">
                       <span className="font-bold text-sm truncate">{u.name}</span>
                       <Badge variant="outline" className={cn("text-[9px] font-extrabold px-1.5 h-4 shrink-0", u.role === 'ADMIN' ? 'bg-blue-50 text-brand border-blue-200' : u.role === 'CASHIER' ? 'bg-slate-100 text-slate-700 border-slate-200' : 'bg-neutral-100 text-muted-foreground border-neutral-200')}>
                         {u.role}
                       </Badge>
+                      {u.active === false && (
+                        <Badge variant="destructive" className="text-[9px] font-extrabold px-1.5 h-4">INACTIVE</Badge>
+                      )}
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      {!isCurrentAdmin && u.id && (
+                        <NativeSelect
+                          value={u.role}
+                          onChange={(e) => handleChangeStaffRole(u, e.target.value)}
+                          className="h-7 text-[11px] font-semibold w-[96px] px-1.5"
+                          aria-label={`Role for ${u.name}`}
+                        >
+                          <option value="ATTENDANT">ATTENDANT</option>
+                          <option value="CASHIER">CASHIER</option>
+                          <option value="ADMIN">ADMIN</option>
+                        </NativeSelect>
+                      )}
+                      {!isCurrentAdmin && u.id && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleToggleStaffActive(u)}
+                          className="text-xs font-bold h-7 px-2"
+                        >
+                          {u.active === false ? 'Reactivate' : 'Deactivate'}
+                        </Button>
+                      )}
                       <Button variant="ghost" size="sm" onClick={() => { setResetUserTarget(u); setNewPassVal(''); setResetMsg('') }} className="text-xs font-bold text-brand h-7 px-2">
-                        Set password
+                        Reset email
                       </Button>
                       {!isCurrentAdmin && u.id && (
                         <Button
@@ -2015,6 +2354,29 @@ export default function AdminPage() {
             <div>
               <label className="text-[11px] font-bold text-muted-foreground block mb-1">Name *</label>
               <Input id="admin-product-name-input" required value={editProd ? editProd.name : newP.name} onChange={e => editProd ? setEditProd({...editProd, name: e.target.value}) : setNewP({...newP, name: e.target.value})} placeholder="e.g. Paracetamol 500mg" className="text-sm" />
+              {!editProd && nearDuplicateMatches.length > 0 && (
+                <div className="mt-2 p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-300 text-xs">
+                  <div className="font-semibold">Similar product already exists:</div>
+                  <div className="flex flex-wrap gap-1.5 mt-1.5">
+                    {nearDuplicateMatches.map(({ product }) => (
+                      <Button
+                        key={product.id}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px]"
+                        onClick={() => {
+                          setShowAddModal(false)
+                          setReceiveProd(product)
+                          setShowReceiveModal(true)
+                        }}
+                      >
+                        Receive stock for &quot;{product.name}&quot;
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
             <div>
               <label className="text-[11px] font-bold text-muted-foreground block mb-1">Brand (optional)</label>
@@ -2044,8 +2406,23 @@ export default function AdminPage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="text-[11px] font-bold text-muted-foreground block mb-1">Quantity</label>
-                <Input id="admin-product-stock-input" type="number" value={editProd ? editProd.stock : newP.stock} onChange={e => editProd ? setEditProd({...editProd, stock: e.target.value}) : setNewP({...newP, stock: e.target.value})} placeholder="240" className="text-sm" />
+                <label className="text-[11px] font-bold text-muted-foreground block mb-1">
+                  {editProd ? 'Stock (managed via Batches)' : 'Opening Quantity'}
+                </label>
+                <Input
+                  id="admin-product-stock-input"
+                  type="number"
+                  disabled={Boolean(editProd)}
+                  value={editProd ? editProd.stock : newP.stock}
+                  onChange={e => !editProd && setNewP({...newP, stock: e.target.value})}
+                  placeholder="240"
+                  className="text-sm"
+                />
+                {editProd && (
+                  <span className="text-[10px] text-muted-foreground block mt-0.5">
+                    Use Receive Stock (+) or Batches/Adjust to change stock safely.
+                  </span>
+                )}
               </div>
               <div>
                 <label className="text-[11px] font-bold text-muted-foreground block mb-1">Low-stock level</label>
@@ -2085,20 +2462,32 @@ export default function AdminPage() {
                 {receiveProd.name} (current: {receiveProd.stock} left)
               </p>
               <form onSubmit={handleReceiveStock} className="flex flex-col gap-3">
-                <div>
-                  <label className="text-[11px] font-bold text-muted-foreground block mb-1">Quantity received *</label>
-                  <Input type="number" required value={rxQty} onChange={e => setRxQty(e.target.value)} placeholder="e.g. 50" className="font-bold" />
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-bold text-muted-foreground block mb-1">Batch Number</label>
+                    <Input type="text" value={rxBatchNo} onChange={e => setRxBatchNo(e.target.value)} placeholder="e.g. B-2026-01" className="text-xs" />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-muted-foreground block mb-1">Quantity received *</label>
+                    <Input type="number" min="1" step="1" required value={rxQty} onChange={e => setRxQty(e.target.value)} placeholder="e.g. 50" className="font-bold" />
+                  </div>
                 </div>
                 <div>
                   <label className="text-[11px] font-bold text-amber-700 block mb-1">True cost paid per unit (₦) — Admin only</label>
-                  <Input type="number" value={rxCost} onChange={e => setRxCost(e.target.value)} placeholder={receiveProd.cost.toString()} className="font-bold bg-amber-50 border-amber-200" />
+                  <Input type="number" min="0" step="0.01" value={rxCost} onChange={e => setRxCost(e.target.value)} placeholder={receiveProd.cost.toString()} className="font-bold bg-amber-50 border-amber-200" />
                 </div>
-                <div>
-                  <label className="text-[11px] font-bold text-muted-foreground block mb-1">Expiry date on pack *</label>
-                  <Input type="date" required value={rxExpiry} onChange={e => setRxExpiry(e.target.value)} />
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-bold text-muted-foreground block mb-1">Expiry date *</label>
+                    <Input type="date" required value={rxExpiry} onChange={e => setRxExpiry(e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-muted-foreground block mb-1">Supplier (optional)</label>
+                    <Input type="text" value={rxSupplier} onChange={e => setRxSupplier(e.target.value)} placeholder="Supplier name" className="text-xs" />
+                  </div>
                 </div>
-                <div className="bg-neutral-50 p-3 rounded-lg text-[11px] text-muted-foreground font-semibold">
-                  Sales always take from the earliest-expiring batch first.
+                <div className="bg-neutral-50 dark:bg-muted p-3 rounded-lg text-[11px] text-muted-foreground font-semibold">
+                  Creates an independent FEFO batch — sales always draw from the earliest-expiring unexpired batch first.
                 </div>
                 <Button type="submit" className="w-full mt-2 bg-gradient-to-br from-blue-600 to-brand font-bold">
                   Confirm Stock Receipt
@@ -2202,31 +2591,41 @@ export default function AdminPage() {
         </DialogContent>
       </Dialog>
 
-      {/* ── RESET / SET PASSWORD MODAL ── */}
+      {/* ── RESET PASSWORD EMAIL MODAL ── */}
       <Dialog open={!!resetUserTarget} onOpenChange={(open) => { if(!open) setResetUserTarget(null) }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Set Staff Password</DialogTitle>
+            <DialogTitle>Send Password Reset Email</DialogTitle>
             <DialogDescription>
-              Updating login password for <strong>{resetUserTarget?.name}</strong> ({resetUserTarget?.role})
+              Send a secure Supabase password reset link for <strong>{resetUserTarget?.name}</strong> ({resetUserTarget?.role}).
             </DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleSaveNewPassword} className="flex flex-col gap-3.5 mt-2">
-            <div>
-              <label className="text-xs font-semibold text-muted-foreground block mb-1">New Password</label>
-              <Input type="password" placeholder="Enter new password" value={newPassVal} onChange={e => setNewPassVal(e.target.value)} required />
-            </div>
-
-            {resetMsg && <div className="text-xs font-bold text-emerald-600 text-center">{resetMsg}</div>}
+            {resetMsg && (
+              <div className={cn("text-xs font-bold text-center", resetMsg.includes('Error') ? 'text-red-600' : 'text-emerald-600')}>
+                {resetMsg}
+              </div>
+            )}
 
             <DialogFooter className="gap-2 mt-2">
               <Button type="button" variant="outline" onClick={() => setResetUserTarget(null)} className="flex-1">Cancel</Button>
-              <Button type="submit" className="flex-1 bg-brand hover:bg-brand-dark">Save Password</Button>
+              <Button type="submit" className="flex-1 bg-brand hover:bg-brand-dark">Send Reset Link</Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* ── FEFO BATCHES, BIDIRECTIONAL STOCK ADJUSTMENT & PRICE HISTORY MODAL ── */}
+      <ProductBatchesAdjustModal
+        product={batchesProd}
+        open={!!batchesProd}
+        onOpenChange={(open) => { if (!open) setBatchesProd(null) }}
+        onUpdated={() => {
+          fetchProducts()
+          fetchFinancials()
+        }}
+      />
 
       {/* ── DELETE STAFF ACCOUNT CONFIRMATION MODAL ── */}
       <Dialog open={!!deleteUserTarget} onOpenChange={(open) => { if(!open) { setDeleteUserTarget(null); setDeleteMsg('') } }}>

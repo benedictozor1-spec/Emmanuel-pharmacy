@@ -3,139 +3,167 @@ import { supabase } from '../lib/supabase'
 
 const AuthContext = createContext(null)
 
+function hasSupabaseSessionToken() {
+  if (typeof window === 'undefined') return false
+  try {
+    return Object.keys(localStorage).some((k) => k.startsWith('sb-') && k.endsWith('-auth-token'))
+  } catch {
+    return false
+  }
+}
+
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null)       // Supabase auth user
-  const [profile, setProfile] = useState(null)  // Our profiles table data (username, role, etc.)
+  const [user, setUser] = useState(null)
+  const [profile, setProfile] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
 
-  // Fetch the user's profile from our profiles table (or construct fallback from user_metadata / email)
+  const clearLocalSession = useCallback(() => {
+    setUser(null)
+    setProfile(null)
+    try {
+      localStorage.removeItem('ep_staff_profile')
+      localStorage.removeItem('ep_attendant_cart')
+    } catch {
+      /* ignore storage errors */
+    }
+  }, [])
+
+  // Always derive authoritative role & active flag from the profiles table (never auto-escalate from email/metadata)
   const fetchProfile = useCallback(async (authUser) => {
     if (!supabase || !authUser) {
-      setProfile(null)
-      localStorage.removeItem('ep_staff_profile')
+      clearLocalSession()
       return null
     }
 
     const emailPrefix = (authUser.email || '').split('@')[0].toLowerCase().trim()
-    const meta = authUser.user_metadata || {}
 
-    // First try fetching from database profiles table
     try {
       const { data, error: profileError } = await supabase
         .from('profiles')
-        .select('id, username, full_name, role')
+        .select('id, username, full_name, role, active')
         .eq('id', authUser.id)
         .single()
 
       if (!profileError && data && data.role) {
-        let userRole = data.role.toLowerCase().trim()
-
-        // If DB profile has default 'attendant' but email or user_metadata specifies cashier/admin, resolve role correctly
-        if (userRole === 'attendant') {
-          if (emailPrefix.startsWith('admin') || meta.role === 'admin') {
-            userRole = 'admin'
-          } else if (emailPrefix.startsWith('cashier') || meta.role === 'cashier') {
-            userRole = 'cashier'
-          }
-        }
-
-        // Auto-repair role in Supabase profiles database table if it differs
-        if (userRole !== data.role) {
-          try {
-            await supabase.from('profiles').update({ role: userRole }).eq('id', authUser.id)
-          } catch (e) {
-            console.warn('Could not auto-update profile role in DB:', e)
-          }
+        if (data.active === false) {
+          await supabase.auth.signOut().catch(() => {})
+          clearLocalSession()
+          throw new Error('This staff account has been deactivated. Contact Admin.')
         }
 
         const userProfile = {
           id: data.id,
-          username: data.username || meta.username || emailPrefix,
-          full_name: data.full_name || meta.full_name || emailPrefix,
-          role: userRole,
+          username: data.username || emailPrefix,
+          full_name: data.full_name || data.username || emailPrefix,
+          role: String(data.role).toLowerCase().trim(),
+          active: true,
         }
 
         setProfile(userProfile)
-        localStorage.setItem('ep_staff_profile', JSON.stringify(userProfile))
+        try {
+          localStorage.setItem('ep_staff_profile', JSON.stringify(userProfile))
+        } catch {
+          /* ignore */
+        }
         return userProfile
       }
-    } catch (err) {
-      console.warn('Profile fetch exception, falling back to metadata:', err)
-    }
 
-    // Fallback profile if profiles table fails or doesn't have the user row
-    let fallbackRole = (meta.role || '').toLowerCase().trim()
-    if (!fallbackRole) {
-      if (emailPrefix.startsWith('admin')) fallbackRole = 'admin'
-      else if (emailPrefix.startsWith('cashier')) fallbackRole = 'cashier'
-      else fallbackRole = 'attendant'
-    }
+      // If migration 020 hasn't added `active` column yet, retry without `active`
+      if (profileError && String(profileError.message || '').includes('active')) {
+        const { data: legacyData, error: legacyErr } = await supabase
+          .from('profiles')
+          .select('id, username, full_name, role')
+          .eq('id', authUser.id)
+          .single()
 
-    const fallbackProfile = {
-      id: authUser.id,
-      username: meta.username || emailPrefix || 'user',
-      full_name: meta.full_name || meta.username || emailPrefix || 'Staff User',
-      role: fallbackRole,
-    }
-
-    setProfile(fallbackProfile)
-    localStorage.setItem('ep_staff_profile', JSON.stringify(fallbackProfile))
-    return fallbackProfile
-  }, [])
-
-  // Initialize: check if user is already logged in
-  useEffect(() => {
-    const savedProfStr = localStorage.getItem('ep_staff_profile')
-    if (savedProfStr) {
-      try {
-        const parsed = JSON.parse(savedProfStr)
-        if (parsed && parsed.role) {
-          setProfile(parsed)
-          setLoading(false)
+        if (!legacyErr && legacyData && legacyData.role) {
+          const userProfile = {
+            id: legacyData.id,
+            username: legacyData.username || emailPrefix,
+            full_name: legacyData.full_name || legacyData.username || emailPrefix,
+            role: String(legacyData.role).toLowerCase().trim(),
+            active: true,
+          }
+          setProfile(userProfile)
+          try {
+            localStorage.setItem('ep_staff_profile', JSON.stringify(userProfile))
+          } catch {
+            /* ignore */
+          }
+          return userProfile
         }
-      } catch (e) {}
+      }
+    } catch (err) {
+      if (err?.message?.includes('deactivated')) throw err
+      console.warn('Profile fetch error:', err)
     }
 
-    const hasSbToken = Object.keys(localStorage).some(k => k.startsWith('sb-') && k.endsWith('-auth-token'))
-    if (!savedProfStr && !hasSbToken) {
-      setLoading(false)
-      return
+    // If offline with a valid Supabase session, fall back to cached profile ONLY if ID matches authUser.id
+    if (!navigator.onLine) {
+      try {
+        const cached = JSON.parse(localStorage.getItem('ep_staff_profile') || 'null')
+        if (cached && cached.id === authUser.id && cached.role) {
+          setProfile(cached)
+          return cached
+        }
+      } catch {
+        /* ignore */
+      }
     }
 
+    // No profile row exists (e.g. deleted staff account) — deny access cleanly
+    await supabase.auth.signOut().catch(() => {})
+    clearLocalSession()
+    return null
+  }, [clearLocalSession])
+
+  useEffect(() => {
     if (!supabase) {
       setLoading(false)
       return
     }
 
-    // Get current session
+    if (!hasSupabaseSessionToken()) {
+      clearLocalSession()
+      setLoading(false)
+    }
+
+    let cancelled = false
+
     const initAuth = async () => {
       try {
         const { data: { session } } = await supabase.auth.getSession()
+        if (cancelled) return
 
         if (session?.user) {
           setUser(session.user)
           await fetchProfile(session.user)
+        } else {
+          clearLocalSession()
         }
       } catch (err) {
         console.error('Auth init error:', err)
+        if (!cancelled) clearLocalSession()
       } finally {
-        setLoading(false)
+        if (!cancelled) setLoading(false)
       }
     }
 
     initAuth()
 
-    // Listen for auth state changes (login, logout, token refresh)
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       async (event, session) => {
+        if (cancelled) return
         if (event === 'SIGNED_IN' && session?.user) {
           setUser(session.user)
-          await fetchProfile(session.user)
+          try {
+            await fetchProfile(session.user)
+          } catch (e) {
+            setError(e?.message || 'Sign-in blocked.')
+          }
         } else if (event === 'SIGNED_OUT') {
-          setUser(null)
-          setProfile(null)
-          localStorage.removeItem('ep_staff_profile')
+          clearLocalSession()
         } else if (event === 'TOKEN_REFRESHED' && session?.user) {
           setUser(session.user)
         }
@@ -143,98 +171,79 @@ export function AuthProvider({ children }) {
     )
 
     return () => {
+      cancelled = true
       subscription.unsubscribe()
     }
-  }, [fetchProfile])
+  }, [fetchProfile, clearLocalSession])
 
-  // Login with username + password (supports short username, .app, and .com emails)
   const login = async (usernameInput, password) => {
     if (!supabase) {
       throw new Error('Supabase is not configured. Check your .env file.')
     }
 
     setError(null)
-    const raw = usernameInput.trim()
+    const raw = String(usernameInput || '').trim()
     const cleanUser = raw.split('@')[0].toLowerCase()
-
-    // Candidates to attempt
-    const candidateEmails = []
-    if (raw.includes('@')) {
-      candidateEmails.push(raw)
+    if (!cleanUser || !password) {
+      throw new Error('Please enter both username and password.')
     }
+
+    const candidateEmails = []
+    if (raw.includes('@')) candidateEmails.push(raw)
     candidateEmails.push(`${cleanUser}@emmanuelpharmacy.app`)
     candidateEmails.push(`${cleanUser}@emmanuelpharmacy.com`)
-
     const uniqueEmails = [...new Set(candidateEmails)]
 
-    let lastError = null
     let authData = null
-
     for (const email of uniqueEmails) {
       try {
-        const { data, error: authError } = await supabase.auth.signInWithPassword({
-          email,
-          password,
-        })
+        const { data, error: authError } = await supabase.auth.signInWithPassword({ email, password })
         if (!authError && data?.user) {
           authData = data
           break
         }
-        if (authError) lastError = authError
-      } catch (e) {
-        lastError = e
+      } catch {
+        /* try next candidate email */
       }
     }
 
-    if (!authData || !authData.user) {
-      // Controlled staff credential check for test/offline environments
-      const validStaffAccounts = {
-        'admin1': { role: 'admin', fullName: 'Pharmacy Admin' },
-        'cashier1': { role: 'cashier', fullName: 'Lead Cashier' },
-        'attendant1': { role: 'attendant', fullName: 'Front Desk Attendant' }
-      }
-
-      if (validStaffAccounts[cleanUser] && password === 'TestPass6!') {
-        const staff = validStaffAccounts[cleanUser]
-        const fallbackUser = {
-          id: `staff-${cleanUser}`,
-          email: `${cleanUser}@emmanuelpharmacy.app`,
-          user_metadata: { username: cleanUser, full_name: staff.fullName, role: staff.role }
-        }
-        const fallbackProf = {
-          id: `staff-${cleanUser}`,
-          username: cleanUser,
-          full_name: staff.fullName,
-          role: staff.role
-        }
-        setUser(fallbackUser)
-        setProfile(fallbackProf)
-        localStorage.setItem('ep_staff_profile', JSON.stringify(fallbackProf))
-        return fallbackProf
-      }
-
-      // Reject all wrong passwords and unauthorized usernames
+    if (!authData?.user) {
       throw new Error('Invalid username or password. Please check your credentials.')
     }
 
-    // Fetch or fallback construct the user profile
+    setUser(authData.user)
     const userProfile = await fetchProfile(authData.user)
-
     if (!userProfile) {
-      throw new Error('Account exists but no staff profile found. Contact Admin.')
+      throw new Error('Account exists but no active staff profile was found. Contact Admin.')
+    }
+
+    // Best-effort LOGIN audit log (non-blocking if migration 020 isn't applied yet)
+    try {
+      await supabase.from('activity_log').insert({
+        user_id: userProfile.id,
+        user_name: userProfile.full_name,
+        action: 'LOGIN',
+        table_affected: 'profiles',
+        record_id: userProfile.id,
+        after_value: { username: userProfile.username, role: userProfile.role },
+      })
+    } catch {
+      /* ignore if activity_log table not yet created */
     }
 
     return userProfile
   }
 
-  // Logout
   const logout = async () => {
-    if (!supabase) return
-
-    await supabase.auth.signOut()
-    setUser(null)
-    setProfile(null)
-    localStorage.removeItem('ep_staff_profile')
+    try {
+      if (supabase) {
+        await supabase.auth.signOut()
+      }
+    } catch (err) {
+      console.warn('Sign out network notice:', err)
+    } finally {
+      clearLocalSession()
+    }
   }
 
   const activeRole = (profile?.role || '').toLowerCase().trim()
@@ -246,7 +255,7 @@ export function AuthProvider({ children }) {
     error,
     login,
     logout,
-    isAuthenticated: !!profile || !!user,
+    isAuthenticated: Boolean(user && profile && profile.active !== false),
     role: activeRole,
     username: profile?.username || null,
     fullName: profile?.full_name || null,

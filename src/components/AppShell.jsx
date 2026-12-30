@@ -38,6 +38,10 @@ import {
   ChevronDown,
   MoreHorizontal,
   Plus,
+  Receipt,
+  ClipboardList,
+  ShieldCheck,
+  Store,
 } from 'lucide-react'
 
 /* ─── Sidebar collapse context ─── */
@@ -48,12 +52,16 @@ export function useSidebar() { return useContext(SidebarContext) }
 const STORE_NAV = [
   { key: 'overview', label: 'Overview', icon: LayoutDashboard },
   { key: 'sell', label: 'Sell', icon: ShoppingCart },
+  { key: 'open_cashier', label: 'Cashier Desk', icon: Store },
+  { key: 'sales_history', label: 'Sales History', icon: Receipt },
   { key: 'performance', label: 'Performance', icon: TrendingUp },
   { key: 'products', label: 'Products', icon: Package },
-  { key: 'dayhistory', label: 'Day History', icon: CalendarDays },
+  { key: 'day_history', label: 'Day History', icon: CalendarDays },
 ]
 
 const SYSTEM_NAV = [
+  { key: 'activity_log', label: 'Activity Log', icon: ClipboardList },
+  { key: 'checkmate', label: 'MVP Checkmate', icon: ShieldCheck },
   { key: 'settings', label: 'Settings', icon: Settings },
 ]
 
@@ -418,7 +426,11 @@ export default function AppShell({
             </SheetHeader>
             <div className="mt-4 space-y-1">
               {role === 'admin' && [
-                { key: 'dayhistory', label: 'Day History', icon: CalendarDays },
+                { key: 'open_cashier', label: 'Cashier Desk', icon: Store },
+                { key: 'sales_history', label: 'Sales History', icon: Receipt },
+                { key: 'day_history', label: 'Day History', icon: CalendarDays },
+                { key: 'activity_log', label: 'Activity Log', icon: ClipboardList },
+                { key: 'checkmate', label: 'MVP Checkmate', icon: ShieldCheck },
                 { key: 'settings', label: 'Settings', icon: Settings },
               ].map(item => {
                 const Icon = item.icon

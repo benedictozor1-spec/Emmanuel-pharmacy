@@ -50,7 +50,7 @@ export default function LoginPage() {
       <div className="absolute rounded-full opacity-[0.04] bg-white pointer-events-none" style={{ width: 200, height: 60, top: '15%', left: '5%', transform: 'rotate(-15deg)' }} />
       <div className="absolute rounded-full opacity-[0.04] bg-white pointer-events-none" style={{ width: 140, height: 45, top: '70%', right: '8%', transform: 'rotate(20deg)' }} />
 
-      <Card className="w-full max-w-[420px] shadow-2xl border-0 bg-white/[0.97] backdrop-blur-xl rounded-2xl relative z-10">
+      <Card className="w-full max-w-[420px] shadow-2xl border-0 bg-white/[0.97] dark:bg-slate-900/[0.96] backdrop-blur-xl rounded-2xl relative z-10">
         <CardContent className="p-8 sm:p-10">
           {/* Logo */}
           <div className="flex items-center justify-center mb-6">
